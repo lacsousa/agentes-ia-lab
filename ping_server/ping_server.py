@@ -3,6 +3,8 @@ import sys
 # pyrefly: ignore[missing-import]
 from mcp.server.mcpserver import MCPServer
 
+from consulta import responder
+
 mcp = MCPServer("ping_server")
 
 
@@ -19,15 +21,14 @@ def echo_ping_server(message: str) -> str:
     return message
     
 
-@mcp.tool(name='ai_query', description='essa função recebe uma query de um usuários em linguagem natural e retorna objetos de dados a partir de um repositório')
+@mcp.tool(name='ai_query', description='recebe uma pergunta em linguagem natural sobre os clientes e devolve, em JSON, os dados do banco que a respondem')
 def ai_query(query: str) -> str:
-    """Essa função recebe uma query de um usuários em linguagem
-    natual e retorna objetos de dados a partir de um repositório
-    retornando os dados em json string, que podem ser utilizados
-    para alimentar um modelo de linguagem 
+    """Recebe uma pergunta em linguagem natural, converte em SQL com um LLM,
+    executa em modo somente leitura no banco de clientes e devolve uma string JSON:
+    {"sql": ..., "linhas": [...], "truncado": bool} ou {"erro": "..."}.
     """
+    return responder(query)
 
-    return "AI: " + query
 
 if __name__ == "__main__":
     # No modo stdio, a saída padrão é o canal com o cliente MCP:

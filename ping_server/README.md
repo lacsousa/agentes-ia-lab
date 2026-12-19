@@ -10,9 +10,50 @@ O objetivo é didático: mostrar como declarar ferramentas, como o MCP gera o es
 |---|---|---|---|
 | `ping` | nenhum | `"pong"` | `ping()` → `pong` |
 | `echo_ping_server` | `message: str` | o próprio `message` | `echo_ping_server("oi")` → `oi` |
-| `ai_query` | `query: str` | `"AI: " + query` | `ai_query("teste")` → `AI: teste` |
+| `ai_query` | `query: str` | string JSON com os dados que respondem à pergunta | `ai_query("quais são os clientes ativos?")` → `{"sql": ..., "linhas": [...], "truncado": false}` |
 
-`ai_query` ainda é um esboço. A ideia é que ela receba uma pergunta em linguagem natural e devolva dados de um repositório em JSON. Por enquanto, só devolve o texto recebido com o prefixo `AI: `.
+### Como o `ai_query` funciona
+
+Ele recebe uma pergunta em português, pede a um modelo da Anthropic o SQL que a responde (text-to-SQL), executa esse SQL em um banco SQLite de clientes e devolve o resultado como JSON, pronto para alimentar um modelo de linguagem.
+
+1. O esquema do banco (`CREATE TABLE`) vai no prompt do modelo, junto com a pergunta.
+2. O SQL devolvido passa por três barreiras. Só `SELECT` é executado:
+   - **Validação do texto:** rejeita SQL vazio, mais de uma instrução (`;`) e qualquer coisa que não comece com `SELECT` ou `WITH`.
+   - **Conexão somente leitura:** o banco é aberto com `mode=ro`.
+   - **Autorizador do SQLite:** nega qualquer operação que não seja leitura (`INSERT`, `DELETE`, `DROP`, `ATTACH`, `load_extension`...). É ele que barra casos como `WITH x AS (...) DELETE FROM ...`, que passam pela validação do texto.
+3. O resultado tem limite de 50 linhas. Se houver mais, `truncado` vem `true`.
+
+Resposta de sucesso:
+
+```json
+{"sql": "SELECT nome, cidade FROM clientes WHERE status = 'ativo'", "linhas": [{"nome": "Ana Souza", "cidade": "Goiânia"}], "truncado": false}
+```
+
+Resposta de erro (a ferramenta não levanta exceção, devolve o motivo):
+
+```json
+{"erro": "Só consultas SELECT são permitidas.", "sql": "DELETE FROM clientes"}
+```
+
+Se a pergunta não puder ser respondida com o esquema (por exemplo, "qual a previsão do tempo?"), o modelo responde `IMPOSSIVEL` e a ferramenta devolve um erro explicando isso.
+
+#### Banco de exemplo
+
+O banco `dados.db` tem a tabela `clientes` com 30 linhas fixas (`id`, `nome`, `email`, `status` com `ativo` ou `inativo`, `cidade` e `cadastrado_em`). Ele não vai para o git. Para criá-lo, ou recriá-lo do zero:
+
+```bash
+uv run seed.py
+```
+
+#### Chave de API
+
+O `ai_query` chama a API da Anthropic, então precisa da variável de ambiente `ANTHROPIC_API_KEY`. A chave nunca fica no código.
+
+```bash
+export ANTHROPIC_API_KEY="sua-chave"
+```
+
+O modelo padrão é `claude-haiku-5-5`. Para trocar, defina `ANTHROPIC_MODEL`. Ao conectar ao Claude Desktop, a chave precisa ir no bloco `env` da configuração (veja abaixo), porque o app não lê o terminal.
 
 Os parâmetros precisam ter tipo declarado (`message: str`). É a partir dele que o MCP monta o esquema da ferramenta e valida o que o cliente envia. Sem o tipo, um valor errado chega até a função e ela quebra com um erro genérico.
 
@@ -22,6 +63,9 @@ Os parâmetros precisam ter tipo declarado (`message: str`). É a partir dele qu
 |---|---|
 | `ping_server.py` | O servidor MCP. É o arquivo que o Claude executa. |
 | `ping_client.py` | Cliente MCP em Python que sobe o servidor, lista as ferramentas e chama cada uma. |
+| `consulta.py` | Lógica do `ai_query`: gera o SQL com o LLM, executa e monta o JSON. O gerador de SQL é um parâmetro, para poder ser trocado por um fake em testes. |
+| `repositorio.py` | Acesso ao banco: criação e seed, esquema, validação do SQL e execução somente leitura. |
+| `seed.py` | Cria o `dados.db` com os clientes de exemplo. |
 | `pyproject.toml` | Dependências do projeto e configuração do Pyright. |
 | `uv.lock` | Versões exatas das dependências instaladas. |
 | `.vscode/settings.json` | Faz o editor usar o Python do `.venv`. |
@@ -31,6 +75,7 @@ Os parâmetros precisam ter tipo declarado (`message: str`). É a partir dele qu
 - Python 3.12 ou mais recente
 - [uv](https://docs.astral.sh/uv/)
 - Pacote `mcp[cli]` 2.4.0 ou mais recente, instalado pelo `uv`
+- Pacote `anthropic`, instalado pelo `uv`, e uma chave de API da Anthropic para o `ai_query`
 
 A versão 2.x do pacote `mcp` mudou a API. O servidor é criado com `MCPServer`, importado de `mcp.server.mcpserver`. Exemplos antigos que usam `FastMCP` ou `create_http_app` não funcionam com esta versão.
 
@@ -42,7 +87,11 @@ Na pasta do projeto:
 uv sync
 ```
 
-O comando cria o `.venv` e instala as dependências.
+O comando cria o `.venv` e instala as dependências. Depois, crie o banco de exemplo:
+
+```bash
+uv run seed.py
+```
 
 ## Como executar
 
@@ -86,11 +135,16 @@ Também é possível abri-lo pelo app, em **Settings → Developer → Edit Conf
     "/caminho/para/ping_server",
     "run",
     "ping_server.py"
-  ]
+  ],
+  "env": {
+    "ANTHROPIC_API_KEY": "sua-chave"
+  }
 }
 ```
 
-Troque os dois caminhos:
+Troque os dois caminhos e a chave. O bloco `env` só é necessário para o `ai_query`. O arquivo de configuração fica no seu computador e não deve ir para o git.
+
+Os caminhos:
 
 - `/caminho/para/uv`: o resultado de `which uv`. Use o caminho completo, porque o Claude Desktop nem sempre encontra o `uv` pelo PATH.
 - `/caminho/para/ping_server`: o caminho completo da pasta do projeto.
@@ -100,7 +154,7 @@ Depois de salvar, feche o Claude Desktop completamente (Cmd+Q) e abra de novo. A
 ### Claude Code
 
 ```bash
-claude mcp add ping_server -- uv --directory "/caminho/para/ping_server" run ping_server.py
+claude mcp add ping_server --env ANTHROPIC_API_KEY="sua-chave" -- uv --directory "/caminho/para/ping_server" run ping_server.py
 ```
 
 Para confirmar que o servidor foi registrado, rode `claude mcp list`.
@@ -119,11 +173,11 @@ O cliente sobe o `ping_server.py` como subprocesso (transporte `stdio`), lista a
 Tools disponíveis:
   - ping: essa função retorna a string pong quando chamada
   - echo_ping_server: essa função retorna a string message quando chamada
-  - ai_query: essa função recebe uma query ...
+  - ai_query: recebe uma pergunta em linguagem natural sobre os clientes e devolve, em JSON, os dados do banco que a respondem
 
 ping             -> pong
 echo_ping_server -> olá, servidor!
-ai_query         -> AI: quais são os clientes ativos?
+ai_query         -> {"sql": "SELECT ... WHERE status = 'ativo'", "linhas": [...], "truncado": false}
 ```
 
 As linhas `Server is running!`, `pong` e `Vai danada !!!` que aparecem antes vêm do bloco `__main__` do servidor, que escreve em `stderr` ao subir. Não são resposta das ferramentas.
