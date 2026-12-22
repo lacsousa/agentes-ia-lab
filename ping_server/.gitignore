@@ -14,3 +14,4 @@ wheels/
 
 # Banco de exemplo (gerado por seed.py)
 dados.db
+.DS_Store
